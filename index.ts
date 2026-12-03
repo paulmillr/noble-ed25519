@@ -104,11 +104,23 @@ const snapshotBytes = (value: unknown, title: string = '', length?: number): TRe
   Uint8Array.from(abytes(value, length, title));
 // Callers keep values non-negative and within the requested width; padStart() won't truncate over-wide inputs.
 const padh = (n: number | bigint, pad: number) => n.toString(16).padStart(pad, '0');
+// hexes[0xf0] === 'f0'
+const hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => padh(i, 2));
 /** Convert byte array to hex string. */
 const bytesToHex = (bytes: TArg<Uint8Array>): string => {
+  // `hex += hexes[byte]` per byte would keep millions of tiny string pieces alive for large
+  // inputs. Joining 4096 bytes at a time adds one flat string per batch instead.
+  // for-of (not an index loop) throws TypeError on detached buffers instead of returning ''.
+  const batch: string[] = [];
   let hex = '';
-  for (const byte of abytes(bytes)) hex += padh(byte, 2);
-  return hex;
+  for (const byte of abytes(bytes)) {
+    batch.push(hexes[byte]);
+    if (batch.length === 4096) {
+      hex += batch.join('');
+      batch.length = 0;
+    }
+  }
+  return hex + batch.join('');
 };
 /** Convert hex string to byte array. */
 const hexToBytes = (hex: string): TRet<Uint8Array> => {
@@ -143,6 +155,9 @@ const concatBytes = (...arrays: TArg<Uint8Array[]>): TRet<Uint8Array> => {
  * Will throw when not available; large-request ceilings are delegated to getRandomValues().
  */
 const randomBytes = (len: number = LEN): TRet<Uint8Array> => {
+  if (typeof len !== 'number') throw new TypeError('"len" expected number, got ' + typeof len);
+  if (!Number.isSafeInteger(len) || len < 0)
+    throw new RangeError('"len" expected non-negative safe integer, got ' + len);
   const c = globalThis?.crypto;
   if (typeof c?.getRandomValues !== 'function')
     throw new Error('crypto.getRandomValues must be defined, consider polyfill');
@@ -154,8 +169,16 @@ const arange = (n: bigint, min: bigint, max: bigint, msg = 'bad number: out of r
   if (min <= n && n < max) return n;
   throw new RangeError(msg);
 };
+const abool = (value: boolean, title: string): boolean => {
+  if (typeof value !== 'boolean')
+    throw new TypeError(`"${title}" expected boolean, got type=${typeof value}`);
+  return value;
+};
 /** Canonical modular reduction. Callers must provide a positive modulus. */
-const mod = (a: bigint, b: bigint = P) => ((a %= b) >= 0n ? a : b + a);
+const mod = (a: bigint, b: bigint = P): bigint => {
+  if (typeof a !== 'bigint' || typeof b !== 'bigint') throw new TypeError('mod: expected bigint');
+  return (a %= b) >= 0n ? a : b + a;
+};
 // Low-255-bit mask used by the `2^255 - 19` fast reduction in `modP(...)`.
 const P_MASK = (1n << 255n) - 1n;
 // Fast reduction for the special prime `2^255 - 19`. This path assumes nonnegative inputs; the
@@ -195,18 +218,17 @@ const invert = (number: bigint, modulo: bigint): bigint => {
 // Dynamic lookup keeps sync/async hash providers configurable at runtime. Both exported slots are
 // caller-owned and may be unset; wrapper helpers use this lookup first and then enforce the digest
 // contract instead of trusting provider output.
-const _hash = (name: string) => {
-  // @ts-ignore
+const _hash = (name: keyof typeof hashes) => {
   const fn = hashes[name];
   if (typeof fn !== 'function') throw new Error('hashes.' + name + ' not set');
   return fn;
 };
 // All exported provider slots are caller-configurable and may be unset or return arbitrary values,
 // so wrapper helpers must enforce the exact 64-byte SHA-512 digest contract instead of trusting providers.
-const callHash = (name: string, ...m: Uint8Array[]): TRet<Uint8Array> =>
-  abytes(_hash(name)(concatBytes(...m)), 64, 'digest');
-const callHashAsync = async (name: string, ...m: Uint8Array[]): Promise<TRet<Uint8Array>> =>
-  abytes(await _hash(name)(concatBytes(...m)), 64, 'digest');
+const callHash = (...m: Uint8Array[]): TRet<Uint8Array> =>
+  abytes(_hash('sha512')(concatBytes(...m)), 64, 'digest');
+const callHashAsync = async (...m: Uint8Array[]): Promise<TRet<Uint8Array>> =>
+  abytes(await _hash('sha512Async')(concatBytes(...m)), 64, 'digest');
 /**
  * SHA-512 helper used by the synchronous API.
  * @param msg - Message bytes to hash.
@@ -225,7 +247,7 @@ const callHashAsync = async (name: string, ...m: Uint8Array[]): Promise<TRet<Uin
 // Public helper validates the message boundary explicitly; the configured provider is still looked
 // up dynamically and its output is checked with `callHash(...)`.
 const hash = (msg: TArg<Uint8Array>): TRet<Uint8Array> =>
-  callHash('sha512', abytes(msg, undefined, 'message'));
+  callHash(abytes(msg, undefined, 'message'));
 // Runtime class guard: this is `instanceof Point`, so cross-realm / duplicate-bundle Point objects
 // are rejected even if they are structurally identical.
 const apoint = (p: unknown) => {
@@ -244,6 +266,7 @@ export type AffinePoint = {
 
 // Exclusive upper bound `2^256` used by 32-byte decode/serialization range checks.
 const B256 = 2n ** 256n;
+const TWO_P = 2n * P;
 /**
  * Point in XYZT extended coordinates.
  * @param X - X coordinate.
@@ -264,13 +287,14 @@ class Point {
   readonly Y: bigint;
   readonly Z: bigint;
   readonly T: bigint;
-  // Constructor only bounds-checks and freezes XYZT coordinates; it does not prove the point is
-  // on-curve or that T matches X*Y/Z.
+  // The constructor checks coordinate bounds and that Z is invertible. Use assertValidity()
+  // to check the curve equation and the relation between the extended coordinates.
   constructor(X: bigint, Y: bigint, Z: bigint, T: bigint) {
     const max = B256;
     this.X = arange(X, 0n, max);
     this.Y = arange(Y, 0n, max);
     this.Z = arange(Z, 1n, max);
+    if (Z === P || Z === TWO_P) throw new RangeError('bad point: projective Z is zero modulo p');
     this.T = arange(T, 0n, max);
     freeze(this);
   }
@@ -283,6 +307,7 @@ class Point {
   /** RFC8032 5.1.3: Uint8Array to Point. */
   static fromBytes(bytes: TArg<Uint8Array>, zip215 = false): Point {
     const normed = snapshotBytes(bytes, 'point', LEN); // owned copy: sign-bit mask below mutates it
+    abool(zip215, 'zip215');
     // adjust first LE byte = last BE byte
     const lastByte = normed[31];
     normed[31] = lastByte & ~0x80;
@@ -403,6 +428,7 @@ class Point {
    * @param safe - safe mode guards against timing attacks; unsafe mode is faster
    */
   multiply(n: bigint, safe = true): Point {
+    abool(safe, 'safe');
     // Mirror noble-curves: unsafe mode still validates scalar range first, but intentionally keeps
     // `n = 0` as the one extra accepted case used by verification-style callers.
     if (!safe && n === 0n) return I;
@@ -556,9 +582,9 @@ const hashedToExtK = (hashed: Uint8Array): TRet<ExtK> => {
 
 // RFC8032 5.1.5; getPublicKey async, sync. Hash secret key and extract point.
 const getExtendedPublicKeyAsync = (secretKey: TArg<Uint8Array>): Promise<TRet<ExtK>> =>
-  callHashAsync('sha512Async', abytes(secretKey, LEN, 'secretKey')).then(hashedToExtK);
+  callHashAsync(abytes(secretKey, LEN, 'secretKey')).then(hashedToExtK);
 const getExtendedPublicKey = (secretKey: TArg<Uint8Array>): TRet<ExtK> =>
-  hashedToExtK(callHash('sha512', abytes(secretKey, LEN, 'secretKey')));
+  hashedToExtK(callHash(abytes(secretKey, LEN, 'secretKey')));
 /**
  * Creates a 32-byte Ed25519 public key from the RFC 8032 32-byte secret-key seed. Async.
  * @param secretKey - 32-byte RFC 8032 secret-key seed, not a 64-byte expanded secret key.
@@ -599,21 +625,20 @@ const getPublicKeyAsync = (secretKey: TArg<Uint8Array>): Promise<TRet<Uint8Array
  */
 const getPublicKey = (secretKey: TArg<Uint8Array>): TRet<Uint8Array> =>
   getExtendedPublicKey(secretKey).pointBytes;
-type Finishable<T> = readonly [
-  // Shared between sync/async sign() and verify(): hash `hashable` with SHA-512, then hand the
-  // resulting 64-byte digest to `finish(...)`.
-  Uint8Array,
-  (hashed: Uint8Array) => T,
-];
-const hashFinishAsync = async <T>(res: Finishable<T>): Promise<T> =>
-  res[1](await callHashAsync('sha512Async', res[0]));
-const hashFinishSync = <T>(res: Finishable<T>): T => res[1](callHash('sha512', res[0]));
+// Signing and verification both finish after one more SHA-512 digest.
+type PendingHash<T> = {
+  readonly input: Uint8Array;
+  readonly finish: (digest: Uint8Array) => T;
+};
+const hashFinishAsync = async <T>({ input, finish }: PendingHash<T>): Promise<T> =>
+  finish(await callHashAsync(input));
+const hashFinishSync = <T>({ input, finish }: PendingHash<T>): T => finish(callHash(input));
 // Code, shared between sync & async sign
 const _sign = (
   e: { pointBytes: Uint8Array; scalar: bigint },
   rBytes: Uint8Array,
   msg: Uint8Array
-): Finishable<TRet<Uint8Array>> => {
+): PendingHash<TRet<Uint8Array>> => {
   const { pointBytes: A, scalar: s } = e;
   const r = modL_LE(rBytes); // r was created outside, reduce it modulo L
   // RFC 8032 5.1.6 allows r mod L = 0, and SUPERCOP ref10 accepts the resulting identity-point
@@ -627,7 +652,7 @@ const _sign = (
     const S = modN(r + modL_LE(hashed) * s); // S = (r + k * s) mod L; 0 <= s < l
     return abytes(concatBytes(R, numTo32bLE(S)), 64); // 64-byte sig: 32-byte encoded R point || 32-byte LE(S)
   };
-  return [hashable, finish];
+  return { input: hashable, finish };
 };
 /**
  * Signs message using secret key. Async.
@@ -655,7 +680,7 @@ const signAsync = async (
   const m = snapshotBytes(message, 'message');
   const e = await getExtendedPublicKeyAsync(secretKey);
   // r = SHA512(dom2(F, C) || prefix || PH(M)); then generate R, k, S and the signature.
-  return hashFinishAsync(_sign(e, await callHashAsync('sha512Async', e.prefix, m), m));
+  return hashFinishAsync(_sign(e, await callHashAsync(e.prefix, m), m));
 };
 /**
  * Signs message using secret key. To use, set `hashes.sha512` first.
@@ -682,10 +707,11 @@ const sign = (message: TArg<Uint8Array>, secretKey: TArg<Uint8Array>): TRet<Uint
   const m = snapshotBytes(message, 'message');
   const e = getExtendedPublicKey(secretKey);
   // r = SHA512(dom2(F, C) || prefix || PH(M)); then generate R, k, S and the signature.
-  return hashFinishSync(_sign(e, callHash('sha512', e.prefix, m), m));
+  return hashFinishSync(_sign(e, callHash(e.prefix, m), m));
 };
 /**
- * Verification options. zip215: true (default) follows ZIP215 spec. false would follow RFC8032.
+ * Verification options. Pass an options object with an optional own boolean `zip215` property.
+ * The default `true` follows ZIP215. Pass `false` for strict verification.
  *
  * Any message with pubkey from `ED25519_TORSION_SUBGROUP` would be valid in sigs under ZIP215.
  */
@@ -693,31 +719,51 @@ export type EdDSAVerifyOpts = {
   /** Whether to use ZIP215 verification semantics instead of the library's stricter branch. */
   zip215?: boolean;
 };
+const hasOwn = (o: object, k: PropertyKey) => Object.prototype.hasOwnProperty.call(o, k);
+// Reads an options key. Own properties win; keys inherited from `Object.prototype` are treated as
+// absent (prototype pollution must never be consumed), keys inherited from anything else throw.
+const getOwnOption = (opts: object, key: string): unknown => {
+  if (hasOwn(opts, key)) return (opts as any)[key];
+  if (!(key in opts)) return undefined;
+  for (let p = Object.getPrototypeOf(opts); p !== null; p = Object.getPrototypeOf(p)) {
+    if (!hasOwn(p, key)) continue;
+    if (p === Object.prototype) return undefined; // pollution: ignore
+    throw new TypeError(`"${key}" option must be an own property`);
+  }
+  return undefined;
+};
 // Exported defaults favor ZIP-215 interoperability semantics; callers must opt into the stricter
 // branch with `{ zip215: false }`.
 // Preserves the exported ZIP-215 default for `{}` / `{ zip215: undefined }`, not just omitted opts.
+// Any ordinary object is accepted regardless of prototype (class instances, null-prototype objects,
+// objects from other realms); exotic built-ins (Date, Map, boxed primitives...) are rejected via
+// their built-in tag instead of being treated as an empty options object.
 const getZip215 = (options: TArg<EdDSAVerifyOpts>): boolean => {
-  if (options === null || typeof options !== 'object')
+  if (
+    options === null ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    ArrayBuffer.isView(options) ||
+    Object.prototype.toString.call(options) !== '[object Object]'
+  )
     throw new TypeError('expected valid options object');
-  return options.zip215 ?? true;
+  const zip215 = getOwnOption(options, 'zip215');
+  return zip215 === undefined ? true : abool(zip215 as boolean, 'zip215');
 };
 const _verify = (
   sig: Uint8Array,
   msg: Uint8Array,
   publicKey: Uint8Array,
   options: TArg<EdDSAVerifyOpts>
-): Finishable<boolean> => {
-  sig = abytes(sig, 64, 'signature'); // Signature hex str/Bytes, must be 64 bytes
-  msg = abytes(msg, undefined, 'message'); // Message hex str/Bytes
-  publicKey = abytes(publicKey, LEN, 'publicKey');
+): PendingHash<boolean> => {
+  // Point decoding and the challenge hash must use the same signature and public-key bytes.
+  sig = snapshotBytes(sig, 'signature', 64);
+  msg = abytes(msg, undefined, 'message');
+  publicKey = snapshotBytes(publicKey, 'publicKey', LEN);
   const zip215 = getZip215(options);
-  // zip215=false keeps the library's stricter branch, which still canonicalizes `R` / `A` before
-  // hashing and rejects small-order public keys earlier than pure RFC8032 text would require.
   const r = sig.subarray(0, LEN);
   const s = bytesToNumberLE(sig.subarray(LEN, 64)); // Decode second half as an integer S;
   let A: Point, R: Point, SB: Point;
-  let hashable: Uint8Array = Uint8Array.of();
-  let finished = false;
   try {
     // zip215=true is good for consensus-critical apps. =false follows RFC8032 / NIST186-5.
     // zip215=true:  0 <= y < MASK (2^256 for ed25519)
@@ -725,13 +771,14 @@ const _verify = (
     A = Point.fromBytes(publicKey, zip215);
     R = Point.fromBytes(r, zip215);
     SB = G.multiply(s, false); // 0 <= s < l is done inside
-    // ZIP-215 accepts noncanonical / unreduced point encodings, so the challenge hash must use the
-    // exact signature/public-key bytes rather than canonicalized re-encodings of the decoded points.
-    hashable = concatBytes(r, publicKey, msg); // dom2(F, C) || R || A || PH(M)
-    finished = true;
-  } catch (error) {}
+  } catch {
+    // Even a decode failure goes through the provider, so hash errors still reach the caller.
+    return { input: Uint8Array.of(), finish: () => false };
+  }
+  // Use the original encodings, including ZIP215's unreduced points. Message-copy failures
+  // propagate to the caller.
+  const hashable = concatBytes(r, publicKey, msg); // dom2(F, C) || R || A || PH(M)
   const finish = (hashed: Uint8Array): boolean => {
-    if (!finished) return false;
     // Policy: strict mode intentionally rejects all small-order public keys, even though the raw RFC
     // equation text is looser here. This matches libsodium and avoids weak / ambiguous verification
     // outcomes where unusual low-order public keys can make distinct key/signature combinations verify.
@@ -744,7 +791,7 @@ const _verify = (
     // [8][S]B = [8]R + [8][k]A'
     return RkA.subtract(SB).clearCofactor().is0();
   };
-  return [hashable, finish];
+  return { input: hashable, finish };
 };
 
 /**
@@ -957,7 +1004,7 @@ const precompute = () => {
   }
   return points;
 };
-let Gpows: Point[] | undefined = undefined; // shared process-wide cache of base-point precomputes
+let Gpows: Point[] | undefined; // One complete base-point table per module instance.
 // Branch-based negate helper used for JS/JIT mitigation symmetry, not a strict constant-time claim.
 const ctneg = (cnd: boolean, p: Point): Point => {
   const n = p.negate();
@@ -978,7 +1025,7 @@ const ctneg = (cnd: boolean, p: Point): Point => {
  * !! Precomputes can be disabled by commenting-out call of the wNAF() inside Point#multiply().
  */
 const wNAF = (n: bigint): { p: Point; f: Point } => {
-  const comp = Gpows || (Gpows = precompute());
+  const comp = (Gpows ??= precompute());
   let p = I;
   let f = G; // f must be G, or could become I in the end
   for (let w = 0; w < 33; w++) {

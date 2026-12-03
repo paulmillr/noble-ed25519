@@ -7,7 +7,8 @@ import {
 } from '@noble/hashes/utils.js';
 import { describe, it } from '@paulmillr/jsbt/test.js';
 import * as fc from '@paulmillr/jsbt/random.js';
-import { deepStrictEqual as eql, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual as eql, rejects, strictEqual, throws } from 'node:assert';
+import { runInNewContext } from 'node:vm';
 import { ed25519 as ed, ED25519_TORSION_SUBGROUP, numberToBytesLE } from './ed25519.helpers.ts';
 import { expectVerifyFalse, getTypeTestsNonUi8a, json, jsonGZ, txt } from './utils.ts';
 
@@ -80,6 +81,148 @@ describe('ed25519', () => {
   });
 
   describe('verify()', () => {
+    it('verifies a snapshot of the signature and public key', async () => {
+      const { publicKey, secretKey } = ed.keygen(new Uint8Array(32).fill(7));
+      const msg = Uint8Array.of(1, 2, 3);
+      const signature = ed.sign(msg, secretKey);
+      const Storage = typeof SharedArrayBuffer === 'undefined' ? ArrayBuffer : SharedArrayBuffer;
+      for (const verify of [ed.verify, ed.verifyAsync]) {
+        const sig = new Uint8Array(new Storage(64));
+        const pk = new Uint8Array(new Storage(32));
+        for (const zip215 of [false, true]) {
+          sig.set(signature);
+          pk.set(publicKey);
+          const opts = {
+            get zip215() {
+              // Reuse both input buffers after verification has acquired its bytes.
+              sig.fill(0xff);
+              pk.fill(0xff);
+              return zip215;
+            },
+          };
+          eql(await verify(sig, msg, pk, opts), true);
+        }
+      }
+    });
+    it('checks the ZIP215 option in verification and point decoding', async () => {
+      const { publicKey, secretKey } = ed.keygen(new Uint8Array(32).fill(7));
+      const msg = Uint8Array.of(1);
+      const sig = ed.sign(msg, secretKey);
+      for (const zip215 of [null, 'false', '', 0, 1, {}]) {
+        const opts = { zip215: zip215 as boolean };
+        throws(() => ed.verify(sig, msg, publicKey, opts), TypeError);
+        await rejects(() => ed.verifyAsync(sig, msg, publicKey, opts), TypeError);
+        throws(() => Point.fromBytes(publicKey, opts.zip215), TypeError);
+        throws(() => Point.fromHex(hex(publicKey), opts.zip215), TypeError);
+      }
+    });
+    it('defaults to ZIP215 when Object.prototype supplies a flag', async () => {
+      const vectors = json('./vectors/ed25519/zip215.json');
+      const v = vectors.find((v) => v.valid_zip215 && !v.valid_legacy)!;
+      const sig = bytes(v.sig_bytes);
+      const pk = bytes(v.vk_bytes);
+      const msg = new TextEncoder().encode('Zcash');
+      const previous = Object.getOwnPropertyDescriptor(Object.prototype, 'zip215');
+      Object.defineProperty(Object.prototype, 'zip215', { configurable: true, value: false });
+      let verified;
+      try {
+        eql(ed.verify(sig, msg, pk), true);
+        eql(ed.verify(sig, msg, pk, {}), true);
+        eql(ed.verify(sig, msg, pk, { zip215: undefined }), true);
+        eql(ed.verify(sig, msg, pk, Object.create(null)), true);
+        eql(ed.verify(sig, msg, pk, { zip215: false }), false);
+        throws(() => ed.verify(sig, msg, pk, Object.create({ zip215: false })), TypeError);
+        verified = ed.verifyAsync(sig, msg, pk);
+      } finally {
+        if (previous) Object.defineProperty(Object.prototype, 'zip215', previous);
+        else delete (Object.prototype as any).zip215;
+      }
+      eql(await verified, true);
+    });
+    it('reads zip215 only from own properties of any options object', async () => {
+      const vectors = json('./vectors/ed25519/zip215.json');
+      const v = vectors.find((v) => v.valid_zip215 && !v.valid_legacy)!;
+      const sig = bytes(v.sig_bytes);
+      const pk = bytes(v.vk_bytes);
+      const msg = new TextEncoder().encode('Zcash');
+      // Prototype pollution of a real key is ignored: same result as defaults, no throw.
+      const previous = Object.getOwnPropertyDescriptor(Object.prototype, 'zip215');
+      Object.defineProperty(Object.prototype, 'zip215', { configurable: true, value: false });
+      try {
+        eql(ed.verify(sig, msg, pk, {}), true);
+        eql(ed.verify(sig, msg, pk, Object.create({})), true);
+        eql(ed.verify(sig, msg, pk, new (class {})() as any), true);
+      } finally {
+        if (previous) Object.defineProperty(Object.prototype, 'zip215', previous);
+        else delete (Object.prototype as any).zip215;
+      }
+      // Inherited from anything other than Object.prototype -> TypeError.
+      const inherited = [
+        Object.create({ zip215: false }),
+        Object.create({ zip215: true }),
+        Object.create(Object.create({ zip215: false })),
+        new (class {
+          get zip215() {
+            return false;
+          }
+        })(),
+      ];
+      for (const opts of inherited) {
+        throws(() => ed.verify(sig, msg, pk, opts), /"zip215" option must be an own property/);
+        await rejects(() => ed.verifyAsync(sig, msg, pk, opts), TypeError);
+      }
+      // Prototype does not matter for own properties.
+      class Opts {
+        zip215: boolean;
+        constructor(zip215: boolean) {
+          this.zip215 = zip215;
+        }
+      }
+      const nullProto = (zip215?: boolean) =>
+        Object.assign(Object.create(null), zip215 === undefined ? {} : { zip215 });
+      for (const verify of [ed.verify, ed.verifyAsync]) {
+        eql(await verify(sig, msg, pk, new Opts(true)), true);
+        eql(await verify(sig, msg, pk, new Opts(false)), false);
+        eql(await verify(sig, msg, pk, runInNewContext('({})')), true);
+        eql(await verify(sig, msg, pk, runInNewContext('({ zip215: false })')), false);
+        eql(await verify(sig, msg, pk, nullProto()), true);
+        eql(await verify(sig, msg, pk, nullProto(false)), false);
+      }
+      // Arrays and ArrayBuffer views are not options objects.
+      // Neither are exotic built-ins (Date, Map, boxed primitives...), from any realm.
+      for (const opts of [
+        [],
+        new Uint8Array(1),
+        new DataView(new ArrayBuffer(1)),
+        ...[
+          new Date(),
+          new Map(),
+          new Set(),
+          /x/,
+          new Error('x'),
+          Promise.resolve(),
+          Object(1),
+          Object('s'),
+          new ArrayBuffer(1),
+          (function () {
+            return arguments;
+          })(),
+          runInNewContext('new Map()'),
+        ],
+      ]) {
+        throws(() => ed.verify(sig, msg, pk, opts as any), TypeError);
+        await rejects(() => ed.verifyAsync(sig, msg, pk, opts as any), TypeError);
+      }
+    });
+    it('propagates message-copy failures for decodable signatures', async () => {
+      const { publicKey, secretKey } = ed.keygen(new Uint8Array(32).fill(7));
+      const sig = ed.sign(Uint8Array.of(), secretKey);
+      const msg = new Uint8Array(1);
+      structuredClone(msg.buffer, { transfer: [msg.buffer] });
+      throws(() => ed.verify(sig, msg, publicKey), TypeError);
+      await rejects(() => ed.verifyAsync(sig, msg, publicKey), TypeError);
+      eql(ed.verify(new Uint8Array(64).fill(0xff), msg, publicKey), false);
+    });
     it('static, random, mutation, and ZIP-215 cases', async () => {
       const priv = bytes32('a665a45920422f9d417e4867ef');
       const priv2 = bytes32('a675a45920422f9d417e4867ef');
@@ -265,6 +408,21 @@ describe('ed25519', () => {
   });
 
   describe('Point', () => {
+    it('requires an invertible projective Z coordinate', () => {
+      const { p } = Point.CURVE();
+      for (const Z of [p, 2n * p]) {
+        throws(() => new Point(1n, 0n, Z, 0n), RangeError);
+      }
+      const { X, Y, T } = Point.BASE;
+      new Point(X, Y, p + 1n, T).assertValidity();
+      Point.BASE.double().assertValidity();
+    });
+    it('requires a boolean scalar multiplication mode', () => {
+      for (const safe of [null, 0, 1, 'false', {}])
+        throws(() => Point.BASE.multiply(1n, safe as boolean), /"safe" expected boolean/);
+      eql(Point.BASE.multiply(0n, false), Point.ZERO);
+      throws(() => Point.BASE.multiply(0n), RangeError);
+    });
     it('constructor, validation, multiply, torsion, and affine edge cases', () => {
       throws(() => ed.Point.BASE.subtract({ negate: () => ed.Point.ZERO } as any));
 
