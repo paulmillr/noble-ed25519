@@ -44,6 +44,24 @@ describe('utils', () => {
       throws(() => bytesToHex(v));
     }
   });
+  it('bytesToHex encodes full and partial chunks from an offset view', () => {
+    const cycle = Uint8Array.from({ length: 256 }, (_, i) => i);
+    const expected = Array.from(cycle, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const data = new Uint8Array(1024 * 1024 + 1).subarray(1);
+    for (let i = 0; i < data.length; i += cycle.length) data.set(cycle, i);
+    for (const len of [4095, 4096, 4097, 8193, data.length]) {
+      eql(
+        bytesToHex(data.subarray(0, len)),
+        expected.repeat(Math.ceil(len / 256)).slice(0, 2 * len)
+      );
+    }
+  });
+  it('bytesToHex and concatBytes reject detached byte arrays', () => {
+    const data = Uint8Array.of(0xab, 0xcd);
+    structuredClone(data.buffer, { transfer: [data.buffer] });
+    throws(() => bytesToHex(data), TypeError);
+    throws(() => concatBytes(data, Uint8Array.of(0xef)), TypeError);
+  });
   it('hexToBytes <=> bytesToHex roundtrip', () =>
     fc.assert(
       fc.property(hexaString({ minLength: 2, maxLength: 64 }), (hex) => {
@@ -95,6 +113,18 @@ describe('utils', () => {
       throws(() => ed.utils.randomSecretKey('x' as any), TypeError);
       throws(() => ed.utils.randomSecretKey(new Uint8Array(31)), RangeError);
     }
+  });
+  it('randomBytes length', () => {
+    if (!extra.randomBytes) return;
+    const randomBytes = extra.randomBytes;
+    eql(randomBytes().length, 32);
+    eql(randomBytes(24).length, 24);
+    eql(randomBytes(0).length, 0);
+    // Non-number lengths must not coerce to an empty array or to a view over the argument.
+    for (const bad of [null, 'abc', '32', {}, [], true, new ArrayBuffer(16)])
+      throws(() => randomBytes(bad as any), TypeError);
+    for (const bad of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])
+      throws(() => randomBytes(bad), RangeError);
   });
   it('bytesToHex/concatBytes reject typed-array subclasses that spoof the Uint8Array constructor name', () => {
     class Uint8Array extends Uint16Array {}
@@ -370,6 +400,12 @@ describe('utils math', () => {
     eql(mod(11n, 10n), 1n);
     eql(mod(-1n, 10n), 9n);
     eql(mod(0n, 10n), 0n);
+    for (const value of [3, '3', NaN, null, Object(3n), { valueOf: () => 3 }]) {
+      throws(() => mod(value as bigint, 10n), TypeError);
+      throws(() => mod(3n, value as bigint), TypeError);
+    }
+    throws(() => mod(-1 as any, '3' as any), TypeError);
+    throws(() => mod(1n, 0n), RangeError);
   });
   it('invert', () => {
     eql(invert(512n, 1023n), 2n);

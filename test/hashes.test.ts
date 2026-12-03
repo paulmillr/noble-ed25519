@@ -1,8 +1,66 @@
+import { sha512 } from '@noble/hashes/sha2.js';
 import { describe, it } from '@paulmillr/jsbt/test.js';
 import { deepStrictEqual as eql, rejects, throws } from 'node:assert';
 import * as ed from '../index.ts';
 
 describe('hashes', () => {
+  it('signing reads the current provider at each hash step', async () => {
+    const prev = ed.hashes.sha512;
+    const prevAsync = ed.hashes.sha512Async;
+    const msg = Uint8Array.of(1);
+    const seed = new Uint8Array(32);
+    try {
+      ed.hashes.sha512 = (input) => {
+        ed.hashes.sha512 = undefined;
+        return sha512(input);
+      };
+      throws(() => ed.sign(msg, seed), /hashes\.sha512 not set/);
+
+      ed.hashes.sha512Async = async (input) => sha512(input);
+      const signing = ed.signAsync(msg, seed);
+      const failure = new Error('replacement provider called');
+      ed.hashes.sha512Async = async () => {
+        throw failure;
+      };
+      await rejects(signing, (error) => error === failure);
+
+      ed.hashes.sha512 = sha512;
+      ed.hashes.sha512Async = async (input) => sha512(input);
+      eql(await ed.signAsync(msg, seed), ed.sign(msg, seed));
+    } finally {
+      ed.hashes.sha512 = prev;
+      ed.hashes.sha512Async = prevAsync;
+    }
+  });
+
+  it('verification hashes empty input after a decode failure in both modes', async () => {
+    const prev = ed.hashes.sha512;
+    const prevAsync = ed.hashes.sha512Async;
+    const sig = new Uint8Array(64).fill(0xff);
+    const msg = Uint8Array.of(1);
+    const pk = ed.Point.BASE.toBytes();
+    const inputs: number[] = [];
+    const record = (input: Uint8Array) => {
+      inputs.push(input.length);
+      return sha512(input);
+    };
+    try {
+      ed.hashes.sha512 = record;
+      ed.hashes.sha512Async = async (input) => record(input);
+      eql(ed.verify(sig, msg, pk), false);
+      eql(await ed.verifyAsync(sig, msg, pk), false);
+      eql(inputs, [0, 0]);
+
+      ed.hashes.sha512 = () => new Uint8Array(0);
+      ed.hashes.sha512Async = async () => new Uint8Array(0);
+      throws(() => ed.verify(sig, msg, pk), /digest/);
+      await rejects(() => ed.verifyAsync(sig, msg, pk), /digest/);
+    } finally {
+      ed.hashes.sha512 = prev;
+      ed.hashes.sha512Async = prevAsync;
+    }
+  });
+
   it('ed.hash() rejects a non-Uint8Array message before calling the configured SHA-512 provider', () => {
     const prev = ed.hashes.sha512;
     let called = false;

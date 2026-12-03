@@ -6,6 +6,7 @@ type Etc = {
   hexToBytes: (value: string) => Uint8Array;
   mod: (a: bigint, b: bigint) => bigint;
   invert: (value: bigint, modulo: bigint) => bigint;
+  randomBytes?: (length?: number) => Uint8Array;
   abytes?: (value: unknown, length?: number, title?: string) => Uint8Array;
   copyBytes?: (value: Uint8Array) => Uint8Array;
   equalBytes?: (a: Uint8Array, b: Uint8Array) => boolean;
