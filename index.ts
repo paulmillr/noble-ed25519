@@ -85,11 +85,11 @@ const isBytes = (a: unknown): a is Uint8Array => {
   );
 };
 /** Asserts something is Bytes. */
-const abytes = (value: unknown, length?: number, title: string = ''): TRet<Uint8Array> => {
+const abytes = (value: unknown, length?: number, title: string = ''): Uint8Array<ArrayBuffer> => {
   // Success path first: this runs at the start of every update() / digestInto(), and the
   // common `abytes(data)` form must not pay for length handling it does not use.
   if (isBytes(value) && (length === undefined || value.length === length))
-    return value as TRet<Uint8Array>;
+    return value as Uint8Array<ArrayBuffer>;
   // Error path: recompute freely to build the exact message.
   const bytes = isBytes(value);
   const ofLen = length !== undefined ? ` of length ${length}` : '';
@@ -100,14 +100,17 @@ const abytes = (value: unknown, length?: number, title: string = ''): TRet<Uint8
 };
 // Validate, then take one owned copy, so later caller mutation cannot be observed — e.g. cannot
 // make sign()'s nonce derivation and challenge derivation see different messages.
-const snapshotBytes = (value: unknown, title: string = '', length?: number): TRet<Uint8Array> =>
-  Uint8Array.from(abytes(value, length, title));
+const snapshotBytes = (
+  value: unknown,
+  title: string = '',
+  length?: number
+): Uint8Array<ArrayBuffer> => Uint8Array.from(abytes(value, length, title));
 // Callers keep values non-negative and within the requested width; padStart() won't truncate over-wide inputs.
 const padh = (n: number | bigint, pad: number) => n.toString(16).padStart(pad, '0');
 // hexes[0xf0] === 'f0'
 const hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => padh(i, 2));
 /** Convert byte array to hex string. */
-const bytesToHex = (bytes: TArg<Uint8Array>): string => {
+const bytesToHex = (bytes: Uint8Array): string => {
   // `hex += hexes[byte]` per byte would keep millions of tiny string pieces alive for large
   // inputs. Joining 4096 bytes at a time adds one flat string per batch instead.
   // for-of (not an index loop) throws TypeError on detached buffers instead of returning ''.
@@ -123,7 +126,7 @@ const bytesToHex = (bytes: TArg<Uint8Array>): string => {
   return hex + batch.join('');
 };
 /** Convert hex string to byte array. */
-const hexToBytes = (hex: string): TRet<Uint8Array> => {
+const hexToBytes = (hex: string): Uint8Array<ArrayBuffer> => {
   const e = 'hex invalid'; // Strict ASCII hex only, with one generic error for parse failures.
   if (typeof hex !== 'string') throw new TypeError(e);
   if (hex.length % 2 || !/^[\da-f]*$/i.test(hex)) throw new RangeError(e);
@@ -134,12 +137,12 @@ const hexToBytes = (hex: string): TRet<Uint8Array> => {
     // Regex guarantees ASCII. For 0..9/A..F/a..f, this maps char codes to 0..15.
     array[ai] = ((n1 & 15) + (n1 >> 6) * 9) * 16 + (n2 & 15) + (n2 >> 6) * 9;
   }
-  return array as TRet<Uint8Array>;
+  return array;
 };
 declare const globalThis: Record<string, any> | undefined; // Typescript symbol present in browsers
 // WebCrypto is available in all modern environments
 /** Copies several Uint8Arrays into one. */
-const concatBytes = (...arrays: TArg<Uint8Array[]>): TRet<Uint8Array> => {
+const concatBytes = (...arrays: Uint8Array[]): Uint8Array<ArrayBuffer> => {
   let sum = 0;
   for (const a of arrays) sum += abytes(a).length;
   const res = new Uint8Array(sum);
@@ -154,14 +157,14 @@ const concatBytes = (...arrays: TArg<Uint8Array[]>): TRet<Uint8Array> => {
  * WebCrypto OS-level CSPRNG (random number generator).
  * Will throw when not available; large-request ceilings are delegated to getRandomValues().
  */
-const randomBytes = (len: number = LEN): TRet<Uint8Array> => {
+const randomBytes = (len: number = LEN): Uint8Array<ArrayBuffer> => {
   if (typeof len !== 'number') throw new TypeError('"len" expected number, got ' + typeof len);
   if (!Number.isSafeInteger(len) || len < 0)
     throw new RangeError('"len" expected non-negative safe integer, got ' + len);
   const c = globalThis?.crypto;
   if (typeof c?.getRandomValues !== 'function')
     throw new Error('crypto.getRandomValues must be defined, consider polyfill');
-  return c.getRandomValues(new Uint8Array(len)) as TRet<Uint8Array>;
+  return c.getRandomValues(new Uint8Array(len)) as Uint8Array<ArrayBuffer>;
 };
 /** Inclusive-lower, exclusive-upper bigint range assertion. */
 const arange = (n: bigint, min: bigint, max: bigint, msg = 'bad number: out of range'): bigint => {
@@ -225,9 +228,9 @@ const _hash = (name: keyof typeof hashes) => {
 };
 // All exported provider slots are caller-configurable and may be unset or return arbitrary values,
 // so wrapper helpers must enforce the exact 64-byte SHA-512 digest contract instead of trusting providers.
-const callHash = (...m: Uint8Array[]): TRet<Uint8Array> =>
+const callHash = (...m: Uint8Array[]): Uint8Array<ArrayBuffer> =>
   abytes(_hash('sha512')(concatBytes(...m)), 64, 'digest');
-const callHashAsync = async (...m: Uint8Array[]): Promise<TRet<Uint8Array>> =>
+const callHashAsync = async (...m: Uint8Array[]): Promise<Uint8Array<ArrayBuffer>> =>
   abytes(await _hash('sha512Async')(concatBytes(...m)), 64, 'digest');
 /**
  * SHA-512 helper used by the synchronous API.
@@ -246,7 +249,7 @@ const callHashAsync = async (...m: Uint8Array[]): Promise<TRet<Uint8Array>> =>
  */
 // Public helper validates the message boundary explicitly; the configured provider is still looked
 // up dynamically and its output is checked with `callHash(...)`.
-const hash = (msg: TArg<Uint8Array>): TRet<Uint8Array> =>
+const hash = (msg: Uint8Array): Uint8Array<ArrayBuffer> =>
   callHash(abytes(msg, undefined, 'message'));
 // Runtime class guard: this is `instanceof Point`, so cross-realm / duplicate-bundle Point objects
 // are rejected even if they are structurally identical.
@@ -305,7 +308,7 @@ class Point {
     return new Point(p.x, p.y, 1n, modP(p.x * p.y));
   }
   /** RFC8032 5.1.3: Uint8Array to Point. */
-  static fromBytes(bytes: TArg<Uint8Array>, zip215 = false): Point {
+  static fromBytes(bytes: Uint8Array, zip215 = false): Point {
     const normed = snapshotBytes(bytes, 'point', LEN); // owned copy: sign-bit mask below mutates it
     abool(zip215, 'zip215');
     // adjust first LE byte = last BE byte
@@ -466,7 +469,7 @@ class Point {
     // x = X*Z^-1; y = Y*Z^-1
     return { x: modP(X * iz), y: modP(Y * iz) };
   }
-  toBytes(): TRet<Uint8Array> {
+  toBytes(): Uint8Array<ArrayBuffer> {
     const { x, y } = this.toAffine();
     const b = numTo32bLE(y);
     // store sign in first LE byte
@@ -500,8 +503,8 @@ const I: Point = new Point(0n, 1n, 1n, 0n);
 Point.BASE = G;
 Point.ZERO = I;
 
-const numTo32bLE = (num: bigint): TRet<Uint8Array> =>
-  hexToBytes(padh(arange(num, 0n, B256), 64)).reverse() as TRet<Uint8Array>;
+const numTo32bLE = (num: bigint): Uint8Array<ArrayBuffer> =>
+  hexToBytes(padh(arange(num, 0n, B256), 64)).reverse();
 // Caller-enforced width: some sites require 32-byte RFC encodings, while others intentionally feed
 // wider SHA-512 output chunks through the same little-endian parser.
 const bytesToNumberLE = (b: Uint8Array): bigint =>
@@ -556,15 +559,15 @@ const uvRatio = (u: bigint, v: bigint): { isValid: boolean, value: bigint } => {
 // param name reflects the common caller shape, not an input restriction.
 const modL_LE = (hash: Uint8Array): bigint => modN(bytesToNumberLE(hash));
 type ExtK = {
-  head: Uint8Array;
-  prefix: Uint8Array;
+  head: Uint8Array<ArrayBuffer>;
+  prefix: Uint8Array<ArrayBuffer>;
   scalar: bigint;
   point: Point;
-  pointBytes: Uint8Array;
+  pointBytes: Uint8Array<ArrayBuffer>;
 };
 
 // RFC8032 5.1.5. Split the 64-byte hashed seed into the clamped scalar half and nonce prefix.
-const hashedToExtK = (hashed: Uint8Array): TRet<ExtK> => {
+const hashedToExtK = (hashed: Uint8Array): ExtK => {
   // slice creates a copy, unlike subarray
   const copy = snapshotBytes(hashed);
   const head = copy.slice(0, 32);
@@ -577,13 +580,13 @@ const hashedToExtK = (hashed: Uint8Array): TRet<ExtK> => {
   const scalar = modL_LE(head);
   const point = G.multiply(scalar); // public key point
   const pointBytes = point.toBytes(); // point serialized to Uint8Array
-  return { head, prefix, scalar, point, pointBytes } as TRet<ExtK>;
+  return { head, prefix, scalar, point, pointBytes };
 };
 
 // RFC8032 5.1.5; getPublicKey async, sync. Hash secret key and extract point.
-const getExtendedPublicKeyAsync = (secretKey: TArg<Uint8Array>): Promise<TRet<ExtK>> =>
+const getExtendedPublicKeyAsync = (secretKey: Uint8Array): Promise<ExtK> =>
   callHashAsync(abytes(secretKey, LEN, 'secretKey')).then(hashedToExtK);
-const getExtendedPublicKey = (secretKey: TArg<Uint8Array>): TRet<ExtK> =>
+const getExtendedPublicKey = (secretKey: Uint8Array): ExtK =>
   hashedToExtK(callHash(abytes(secretKey, LEN, 'secretKey')));
 /**
  * Creates a 32-byte Ed25519 public key from the RFC 8032 32-byte secret-key seed. Async.
@@ -601,8 +604,8 @@ const getExtendedPublicKey = (secretKey: TArg<Uint8Array>): TRet<ExtK> =>
  * const publicKey = await ed.getPublicKeyAsync(secretKey);
  * ```
  */
-const getPublicKeyAsync = (secretKey: TArg<Uint8Array>): Promise<TRet<Uint8Array>> =>
-  getExtendedPublicKeyAsync(secretKey).then((p) => p.pointBytes as TRet<Uint8Array>);
+const getPublicKeyAsync = (secretKey: Uint8Array): Promise<Uint8Array<ArrayBuffer>> =>
+  getExtendedPublicKeyAsync(secretKey).then((p) => p.pointBytes);
 /**
  * Creates a 32-byte Ed25519 public key from the RFC 8032 32-byte secret-key seed.
  * To use, set `hashes.sha512` first.
@@ -623,7 +626,7 @@ const getPublicKeyAsync = (secretKey: TArg<Uint8Array>): Promise<TRet<Uint8Array
  * const publicKey = ed.getPublicKey(secretKey);
  * ```
  */
-const getPublicKey = (secretKey: TArg<Uint8Array>): TRet<Uint8Array> =>
+const getPublicKey = (secretKey: Uint8Array): Uint8Array<ArrayBuffer> =>
   getExtendedPublicKey(secretKey).pointBytes;
 // Signing and verification both finish after one more SHA-512 digest.
 type PendingHash<T> = {
@@ -638,7 +641,7 @@ const _sign = (
   e: { pointBytes: Uint8Array; scalar: bigint },
   rBytes: Uint8Array,
   msg: Uint8Array
-): PendingHash<TRet<Uint8Array>> => {
+): PendingHash<Uint8Array<ArrayBuffer>> => {
   const { pointBytes: A, scalar: s } = e;
   const r = modL_LE(rBytes); // r was created outside, reduce it modulo L
   // RFC 8032 5.1.6 allows r mod L = 0, and SUPERCOP ref10 accepts the resulting identity-point
@@ -647,7 +650,7 @@ const _sign = (
   // fails loudly instead of silently producing a degenerate signature.
   const R = G.multiply(r).toBytes(); // R = [r]B
   const hashable = concatBytes(R, A, msg); // dom2(F, C) || R || A || PH(M)
-  const finish = (hashed: Uint8Array): TRet<Uint8Array> => {
+  const finish = (hashed: Uint8Array): Uint8Array<ArrayBuffer> => {
     // k = SHA512(dom2(F, C) || R || A || PH(M))
     const S = modN(r + modL_LE(hashed) * s); // S = (r + k * s) mod L; 0 <= s < l
     return abytes(concatBytes(R, numTo32bLE(S)), 64); // 64-byte sig: 32-byte encoded R point || 32-byte LE(S)
@@ -674,9 +677,9 @@ const _sign = (
  * ```
  */
 const signAsync = async (
-  message: TArg<Uint8Array>,
-  secretKey: TArg<Uint8Array>
-): Promise<TRet<Uint8Array>> => {
+  message: Uint8Array,
+  secretKey: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> => {
   const m = snapshotBytes(message, 'message');
   const e = await getExtendedPublicKeyAsync(secretKey);
   // r = SHA512(dom2(F, C) || prefix || PH(M)); then generate R, k, S and the signature.
@@ -703,7 +706,7 @@ const signAsync = async (
  * const signature = ed.sign(new Uint8Array([1, 2, 3]), secretKey);
  * ```
  */
-const sign = (message: TArg<Uint8Array>, secretKey: TArg<Uint8Array>): TRet<Uint8Array> => {
+const sign = (message: Uint8Array, secretKey: Uint8Array): Uint8Array<ArrayBuffer> => {
   const m = snapshotBytes(message, 'message');
   const e = getExtendedPublicKey(secretKey);
   // r = SHA512(dom2(F, C) || prefix || PH(M)); then generate R, k, S and the signature.
@@ -738,7 +741,7 @@ const getOwnOption = (opts: object, key: string): unknown => {
 // Any ordinary object is accepted regardless of prototype (class instances, null-prototype objects,
 // objects from other realms); exotic built-ins (Date, Map, boxed primitives...) are rejected via
 // their built-in tag instead of being treated as an empty options object.
-const getZip215 = (options: TArg<EdDSAVerifyOpts>): boolean => {
+const getZip215 = (options: EdDSAVerifyOpts): boolean => {
   if (
     options === null ||
     typeof options !== 'object' ||
@@ -754,7 +757,7 @@ const _verify = (
   sig: Uint8Array,
   msg: Uint8Array,
   publicKey: Uint8Array,
-  options: TArg<EdDSAVerifyOpts>
+  options: EdDSAVerifyOpts
 ): PendingHash<boolean> => {
   // Point decoding and the challenge hash must use the same signature and public-key bytes.
   sig = snapshotBytes(sig, 'signature', 64);
@@ -819,10 +822,10 @@ const _verify = (
  * ```
  */
 const verifyAsync = async (
-  signature: TArg<Uint8Array>,
-  message: TArg<Uint8Array>,
-  publicKey: TArg<Uint8Array>,
-  opts: TArg<EdDSAVerifyOpts> = {}
+  signature: Uint8Array,
+  message: Uint8Array,
+  publicKey: Uint8Array,
+  opts: EdDSAVerifyOpts = {}
 ): Promise<boolean> => hashFinishAsync(_verify(signature, message, publicKey, opts));
 /**
  * Verifies a signature on message and public key using the synchronous hash path.
@@ -852,10 +855,10 @@ const verifyAsync = async (
  * ```
  */
 const verify = (
-  signature: TArg<Uint8Array>,
-  message: TArg<Uint8Array>,
-  publicKey: TArg<Uint8Array>,
-  opts: TArg<EdDSAVerifyOpts> = {}
+  signature: Uint8Array,
+  message: Uint8Array,
+  publicKey: Uint8Array,
+  opts: EdDSAVerifyOpts = {}
 ): boolean => hashFinishSync(_verify(signature, message, publicKey, opts));
 
 /**
@@ -870,12 +873,12 @@ const verify = (
  * ```
  */
 const etc: {
-  bytesToHex: (bytes: TArg<Uint8Array>) => string;
-  hexToBytes: (hex: string) => TRet<Uint8Array>;
-  concatBytes: (...arrs: TArg<Uint8Array[]>) => TRet<Uint8Array>;
+  bytesToHex: (bytes: Uint8Array) => string;
+  hexToBytes: (hex: string) => Uint8Array<ArrayBuffer>;
+  concatBytes: (...arrs: Uint8Array[]) => Uint8Array<ArrayBuffer>;
   mod: (a: bigint, md?: bigint) => bigint;
   invert: typeof invert;
-  randomBytes: (len?: number) => TRet<Uint8Array>;
+  randomBytes: (len?: number) => Uint8Array<ArrayBuffer>;
 } = /* @__PURE__ */ freeze({
   bytesToHex,
   hexToBytes,
@@ -900,21 +903,21 @@ const etc: {
  * ```
  */
 const hashes = {
-  sha512Async: async (message: TArg<Uint8Array>): Promise<TRet<Uint8Array>> => {
+  sha512Async: async (message: Uint8Array): Promise<Uint8Array<ArrayBuffer>> => {
     const s = globalThis?.crypto?.subtle;
     if (!s) throw new Error('crypto.subtle must be defined, consider polyfill');
-    return new Uint8Array(await s.digest('SHA-512', concatBytes(message))) as TRet<Uint8Array>;
+    return new Uint8Array(await s.digest('SHA-512', concatBytes(message)));
   },
-  sha512: undefined as undefined | ((message: TArg<Uint8Array>) => TRet<Uint8Array>),
+  sha512: undefined as undefined | ((message: Uint8Array) => Uint8Array<ArrayBuffer>),
 };
 
 // Returns the final 32-byte Ed25519 secret-key seed verbatim, generating fresh random bytes only
 // when omitted.
-const randomSecretKey = (seed?: TArg<Uint8Array>): TRet<Uint8Array> => {
+const randomSecretKey = (seed?: Uint8Array): Uint8Array<ArrayBuffer> => {
   return abytes(seed === undefined ? randomBytes() : seed, LEN, 'seed');
 };
 
-type KeysSecPub = { secretKey: Uint8Array; publicKey: Uint8Array };
+type KeysSecPub = { secretKey: Uint8Array<ArrayBuffer>; publicKey: Uint8Array<ArrayBuffer> };
 /**
  * Generates a secret/public keypair.
  * @param seed - Optional 32-byte Ed25519 secret-key seed, returned verbatim as `secretKey`.
@@ -933,10 +936,10 @@ type KeysSecPub = { secretKey: Uint8Array; publicKey: Uint8Array };
  * const { secretKey, publicKey } = ed.keygen();
  * ```
  */
-const keygen = (seed?: TArg<Uint8Array>): TRet<KeysSecPub> => {
+const keygen = (seed?: Uint8Array): KeysSecPub => {
   const secretKey = randomSecretKey(seed);
   const publicKey = getPublicKey(secretKey);
-  return { secretKey, publicKey } as TRet<KeysSecPub>;
+  return { secretKey, publicKey };
 };
 /**
  * Generates a secret/public keypair asynchronously.
@@ -953,10 +956,10 @@ const keygen = (seed?: TArg<Uint8Array>): TRet<KeysSecPub> => {
  * const { secretKey, publicKey } = await ed.keygenAsync();
  * ```
  */
-const keygenAsync = async (seed?: TArg<Uint8Array>): Promise<TRet<KeysSecPub>> => {
+const keygenAsync = async (seed?: Uint8Array): Promise<KeysSecPub> => {
   const secretKey = randomSecretKey(seed);
   const publicKey = await getPublicKeyAsync(secretKey);
-  return { secretKey, publicKey } as TRet<KeysSecPub>;
+  return { secretKey, publicKey };
 };
 
 /**
@@ -1075,17 +1078,17 @@ export {
 // ## TypeScript Uint8Array compat types
 // -------------------------------------
 /**
- * Bytes API type helpers for old + new TypeScript.
+ * Bytes API type helpers. Exported for users; the library itself no longer uses them.
  *
- * TS 5.6 has `Uint8Array`, while TS 5.9+ made it generic `Uint8Array<ArrayBuffer>`.
- * We can't use specific return type, because TS 5.6 will error.
- * We can't use generic return type, because most TS 5.9 software will expect specific type.
+ * Requires TypeScript 5.7+, where typed arrays are generic: `Uint8Array<ArrayBuffer>`.
+ * Library APIs accept broad inputs (`Uint8Array`) and return specific outputs
+ * (`Uint8Array<ArrayBuffer>`), so results can be passed to e.g. WebCrypto `BufferSource`.
  *
  * Maps typed-array input leaves to broad forms.
  * These are compatibility adapters, not ownership guarantees.
  *
  * - `TArg` keeps byte inputs broad.
- * - `TRet` marks byte outputs for TS 5.6 and TS 5.9+ compatibility.
+ * - `TRet` marks byte outputs as `ArrayBuffer`-backed.
  */
 export type TypedArg<T> = T extends BigInt64Array
   ? BigInt64Array
