@@ -1,5 +1,13 @@
 # Changelog for noble-ed25519
 
+## 3.3.0 (2026-12-08)
+
+Fix many minor issues (nothing high-severity), including making inputs stricter. Reported by Anthropic and Openvuln.
+
+Require TypeScript 5.7+. Internal `TArg` / `TRet` wrappers were replaced with plain types:
+inputs are `Uint8Array`, outputs are `Uint8Array<ArrayBuffer>`. `TArg`, `TRet`, `TypedArg`
+and `TypedRet` are still exported for users.
+
 ## 3.2.0 (2026-08-27)
 
 - sign, signAsync: snapshot inputs to ensure they're not mutable
