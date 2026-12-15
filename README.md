@@ -10,8 +10,7 @@ Fastest 5KB JS implementation of ed25519 signatures.
 - 🪶 3.7KB (gzipped)
 
 The module is a sister project of [noble-curves](https://github.com/paulmillr/noble-curves).
-Use noble-ed25519 if you need smaller attack surface & better auditability.
-Switch to noble-curves (drop-in) if you need features like ristretto255, x25519 / curve25519, ed25519ph, hash-to-curve, oprf.
+Switch to drop-in noble-curves, if you need features like ristretto255, x25519, ed25519ph, hash-to-curve, oprf or improved side-channel resistance.
 
 ### This library belongs to _noble_ cryptography
 
@@ -32,10 +31,6 @@ Switch to noble-curves (drop-in) if you need features like ristretto255, x25519 
 ## Usage
 
 > `npm install @noble/ed25519`
-
-> `deno add jsr:@noble/ed25519`
-
-We support all major platforms and runtimes. For React Native, additional polyfills are needed: see below.
 
 ```js
 import * as ed from '@noble/ed25519';
@@ -179,77 +174,35 @@ const { bytesToHex, hexToBytes, concatBytes, mod, invert, randomBytes } = ed.etc
 const { getExtendedPublicKey, getExtendedPublicKeyAsync, randomSecretKey } = ed.utils;
 const { Point } = ed;
 console.log(Point.CURVE(), Point.BASE);
-/*
-class Point {
-  static BASE: Point;
-  static ZERO: Point;
-  readonly X: bigint;
-  readonly Y: bigint;
-  readonly Z: bigint;
-  readonly T: bigint;
-  constructor(X: bigint, Y: bigint, Z: bigint, T: bigint);
-  static CURVE(): EdwardsOpts;
-  static fromAffine(p: AffinePoint): Point;
-  static fromBytes(hex: Bytes, zip215?: boolean): Point;
-  static fromHex(hex: string, zip215?: boolean): Point;
-  get x(): bigint;
-  get y(): bigint;
-  assertValidity(): this;
-  equals(other: Point): boolean;
-  is0(): boolean;
-  negate(): Point;
-  double(): Point;
-  add(other: Point): Point;
-  subtract(other: Point): Point;
-  multiply(n: bigint, safe?: boolean): Point;
-  multiplyUnsafe(scalar: bigint): Point;
-  toAffine(): AffinePoint;
-  toBytes(): Bytes;
-  toHex(): string;
-  clearCofactor(): Point;
-  isSmallOrder(): boolean;
-  isTorsionFree(): boolean;
-}
-*/
 ```
 
 ## Security
 
-The module is production-ready.
+The module was initially audited at v1 by cure53 in Feb 2022: [PDF](https://cure53.de/pentest-report_ed25519.pdf).
 
 We cross-test against sister project [noble-curves](https://github.com/paulmillr/noble-curves), which was audited and provides improved security.
 
-- The current version has not been independently audited. It is a rewrite of v1, which has been audited by cure53 in Feb 2022:
-  [PDF](https://cure53.de/pentest-report_ed25519.pdf).
-- It's being fuzzed [in a separate repository](https://github.com/paulmillr/fuzzing)
-
-If you see anything unusual: investigate and report.
+Since 3.3.0, it's being scanned by [Anthropic OSS Scanner](https://github.com/anthropics/oss-scanner).
 
 ### Constant-timeness
 
-We're targetting algorithmic constant time. _JIT-compiler_ and _Garbage Collector_ make "constant time"
-extremely hard to achieve [timing attack](https://en.wikipedia.org/wiki/Timing_attack) resistance
-in a scripting language. Which means _any other JS library can't have
-constant-timeness_. Even statically typed Rust, a language without GC,
-[makes it harder to achieve constant-time](https://www.chosenplaintext.ca/open-source/rust-timing-shield/security)
-for some cases. If your goal is absolute security, don't use any JS lib — including bindings to native ones.
-Use low-level libraries & languages.
+We're targeting algorithmic constant time. In JavaScript, the JIT compiler
+(and, to a lesser degree, the garbage collector) make it impossible to *guarantee*
+[timing attack](https://en.wikipedia.org/wiki/Timing_attack) resistance:
+the engine may introduce secret-dependent branches or representation changes
+regardless of how the source is written. This applies to every pure-JS
+implementation, including this one. Even compiled languages without GC, such as Rust,
+[can have constant-time code undone by the optimizer](https://www.chosenplaintext.ca/open-source/rust-timing-shield/security).
+If you need strong side-channel guarantees, use audited native implementations
+and keep in mind that JS cannot reliably zeroize secrets in memory.
 
 ### Supply chain security
 
-- **Commits** are signed with PGP keys to prevent forgery. Be sure to verify the commit signatures
-- **Releases** are made transparently through token-less GitHub CI and Trusted Publishing. Be sure to verify the [provenance logs](https://docs.npmjs.com/generating-provenance-statements) for authenticity.
+- **Commits** are signed with PGP keys to prevent forgery.
+- **Releases** are made transparently through token-less GitHub CI and Trusted Publishing.
 - **Rare releasing** is practiced to minimize the need for re-audits by end-users.
 - **Dependencies** are minimized and strictly pinned to reduce supply-chain risk.
-  - We use as few dependencies as possible.
-  - Version ranges are locked, and changes are checked with npm-diff.
 - **Dev dependencies** are excluded from end-user installs; they’re only used for development and build steps.
-
-For this package, there are 0 dependencies; and a few dev dependencies:
-
-- [noble-hashes](https://github.com/paulmillr/noble-hashes) provides cryptographic hashing functionality
-- jsbt is used for benchmarking / testing / build tooling and developed by the same author
-- prettier, fast-check and typescript are used for code quality / test generation / ts compilation
 
 ### Randomness
 
@@ -259,75 +212,36 @@ which is considered a cryptographically secure PRNG.
 
 Browsers have had weaknesses in the past - and could again - but implementing a userspace CSPRNG is even worse, as there’s no reliable userspace source of high-quality entropy.
 
-### Quantum computers
+### Testing
 
-Cryptographically relevant quantum computer, if built, will allow to
-break elliptic curve cryptography (both ECDSA / EdDSA & ECDH) using Shor's algorithm.
+`npm install && npm run build && npm test` builds the code and runs the main suite.
 
-Consider switching to newer / hybrid algorithms, such as SPHINCS+. They are available in
-[noble-post-quantum](https://github.com/paulmillr/noble-post-quantum).
-
-NIST prohibits classical cryptography (RSA, DSA, ECDSA, ECDH) [after 2035](https://nvlpubs.nist.gov/nistpubs/ir/2024/NIST.IR.8547.ipd.pdf). Australian ASD prohibits it [after 2030](https://www.cyber.gov.au/resources-business-and-government/essential-cyber-security/ism/cyber-security-guidelines/guidelines-cryptography).
-
-## Upgrading
-
-### v2 to v3
-
-v3 brings the package closer to noble-curves v2.
-
-- Most methods now expect Uint8Array, string hex inputs are prohibited
-- Add `keygen`, `keygenAsync` method
-- Node v20.19 is now the minimum required version
-- Various small changes for types and Point class
-- etc: hashes are now set in `hashes` object:
-
-```ts
-import * as ed from '@noble/ed25519';
-import { sha512 } from '@noble/hashes/sha2.js';
-// before
-ed.etc.sha512Sync = (...m: Uint8Array[]) => sha512(ed.etc.concatBytes(...m));
-ed.etc.sha512Async = (...m: Uint8Array[]) => Promise.resolve(sha512(ed.etc.concatBytes(...m)));
-// after
-ed.hashes.sha512 = sha512;
-ed.hashes.sha512Async = (m: Uint8Array) => Promise.resolve(sha512(m));
-```
-
-### v1 to v2
-
-v2 features improved security and smaller attack surface.
-The goal of v2 is to provide minimum possible JS library which is safe and fast.
-
-That means the library was reduced 4x, to just over 300 lines. In order to
-achieve the goal, **some features were moved** to
-[noble-curves](https://github.com/paulmillr/noble-curves), which is
-even safer and faster drop-in replacement library with same API.
-Switch to curves if you intend to keep using these features:
-
-- x25519 / curve25519 / getSharedSecret
-- ristretto255 / RistrettoPoint
-- Using `utils.precompute()` for non-base point
-- Support for environments which don't support bigint literals
-- Common.js support
-- Support for node.js 18 and older without [shim](#usage)
-
-Other changes for upgrading from @noble/ed25519 1.7 to 2.0:
-
-- Methods are now sync by default; use `getPublicKeyAsync`, `signAsync`, `verifyAsync` for async versions
-- `bigint` is no longer allowed in `getPublicKey`, `sign`, `verify`. Reason: ed25519 is LE, can lead to bugs
-- `Point` (2d xy) has been changed to `ExtendedPoint` (xyzt)
-- `Signature` was removed: just use raw bytes or hex now
-- `utils` were split into `utils` (same api as in noble-curves) and
-  `etc` (`sha512Sync` and others)
-
-## Contributing & testing
-
-- `npm install && npm run build && npm test` will build the code and run tests.
-- `npm run bench` will run benchmarks
-- `npm run build:release` will build single file
-
-See [paulmillr.com/noble](https://paulmillr.com/noble/)
-for useful resources, articles, documentation and demos
-related to the library.
+- **Reference vectors:** NIST ACVP EdDSA KeyGen / KeyVer / SigGen / SigVer (Ed25519),
+  RFC 8032 section 7, Wycheproof `ed25519_test` (current and legacy files; legacy also
+  checks `sign`), ed25519.cr.yp.to `sign.input`, ZIP-215 compliance vectors,
+  "Taming the many EdDSAs" (eprint 2020/1244) edge cases, Monero scalar-mult vectors
+- **Daily coverage-guided fuzzing:** every day,
+  [noblefuzz](https://github.com/paulmillr/cryptofuzz/)
+  fuzzes the latest commit for ~2 hours. It is guided by branch coverage plus
+  operation-combination and length-bucket features, mutates encoded keys, points and
+  signatures, and checks results against Node/OpenSSL and libsodium (WASM).
+  The corpus persists between runs; failures are saved as replayable reproducers
+- **Property-based tests:** seeded random seeds and messages, misaligned and `Buffer`-backed
+  views, structure-aware signature / public key mutations (sign-bit and R/S bit flips,
+  low-order and non-canonical points)
+- **Cross-checks:** `getPublicKey`, deterministic `sign` and strict `verify` (incl. mutated
+  signatures) against `node:crypto` Ed25519
+- **ZIP-215 vs strict RFC 8032:** strict acceptance implies ZIP-215 acceptance; non-canonical
+  `S >= n`, small-order R/A and identity-R forgeries are rejected
+- **Curve arithmetic:** group laws, multiply by curve order, torsion subgroup and cofactor
+  clearing, small-order points against a naive reference, `fromBytes`/`toBytes`/`fromAffine`
+  round-trips
+- **Misuse & hardening:** prototype pollution of `zip215`, cross-realm (`node:vm`) and exotic
+  option objects, non-boolean options, typed-array subclasses spoofing `Uint8Array`, detached
+  buffers, inputs mutated during verification and re-entrant hashing, outputs must not alias
+  inputs, inputs must stay unmodified, SHA-512 providers returning the wrong type or length
+- **Sync/async parity:** `getPublicKeyAsync`, `signAsync` and `verifyAsync` must match their
+  sync versions
 
 ## Speed
 
