@@ -18,7 +18,6 @@ Switch to noble-curves (drop-in) if you need features like ristretto255, x25519 
 > **noble-cryptography** — high-security, easily auditable set of contained cryptographic libraries and tools.
 
 - Zero or minimal dependencies
-- Highly readable TypeScript / JS code
 - PGP-signed releases and transparent NPM builds
 - All libraries:
   [ciphers](https://github.com/paulmillr/noble-ciphers),
@@ -26,8 +25,7 @@ Switch to noble-curves (drop-in) if you need features like ristretto255, x25519 
   [hashes](https://github.com/paulmillr/noble-hashes),
   [post-quantum](https://github.com/paulmillr/noble-post-quantum),
   5kb [secp256k1](https://github.com/paulmillr/noble-secp256k1) /
-  [ed25519](https://github.com/paulmillr/noble-ed25519)
-- WASM version: [awasm-noble](https://github.com/paulmillr/awasm-noble)
+  [ed25519](https://github.com/paulmillr/noble-ed25519), wasm [awasm-noble](https://github.com/paulmillr/awasm-noble)
 - [Check out the homepage](https://paulmillr.com/noble/)
   for reading resources, documentation, and apps built with noble
 
